@@ -427,7 +427,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 2),
           const Text(
-            'By سقيم',
+            ' ',
             style: TextStyle(
                 fontSize: 13,
                 color: Colors.white70,
