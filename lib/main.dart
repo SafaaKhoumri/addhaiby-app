@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' as io;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -100,25 +101,40 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isAdminLoggedIn = false;
   bool _isDarkMode = false;
   String _selectedLanguage = 'Français';
-  List<PriceEntry> _goldHistoryAll = [];
-  List<PriceEntry> _silverHistoryAll = [];
+  // Historique par métal : gold, silver, louis10, louis20
+  Map<String, List<PriceEntry>> _histAll = {};
+  Map<String, List<PriceEntry>> _histRecent = {};
 
   // ✅ karat sélectionné (18 ou 24), défaut = 18
   int _selectedKarat = 18;
 
+  // ✅ Louis sélectionné (10 ou 20 FRANC), défaut = 10
+  int _selectedLouis = 10;
+
   Map<String, Map<String, double>> _prices = {
     'gold': {'buy': 0, 'sell': 0},
     'silver': {'buy': 0, 'sell': 0},
+    'louis10': {'buy': 0, 'sell': 0},
+    'louis20': {'buy': 0, 'sell': 0},
   };
 
   // ✅ Anciens prix pour calculer la tendance (flèche verte/rouge)
   Map<String, Map<String, double>> _prevPrices = {
     'gold': {'buy': -1, 'sell': -1},
     'silver': {'buy': -1, 'sell': -1},
+    'louis10': {'buy': -1, 'sell': -1},
+    'louis20': {'buy': -1, 'sell': -1},
   };
 
-  List<PriceEntry> _goldHistory = [];
-  List<PriceEntry> _silverHistory = [];
+  // ✅ Flash du prix : vert = hausse, rouge = baisse (clé = 'metal:buy|sell')
+  final Map<String, bool> _flashUp = {};
+  final Set<String> _flashOn = {};
+  final Map<String, Timer> _flashTimers = {};
+
+  // ✅ Calculateur de titre
+  final TextEditingController _calcWeightCtrl = TextEditingController();
+  final TextEditingController _calcTitreCtrl = TextEditingController();
+
   bool _loading = true;
   DateTime? _filterDate;
   String? _adImageUrl;
@@ -132,6 +148,16 @@ class _HomeScreenState extends State<HomeScreen> {
     _listenToPrices();
     _listenToHistory();
     _listenToAd();
+  }
+
+  @override
+  void dispose() {
+    for (final t in _flashTimers.values) {
+      t.cancel();
+    }
+    _calcWeightCtrl.dispose();
+    _calcTitreCtrl.dispose();
+    super.dispose();
   }
 
   void _loadPreferences() async {
@@ -151,26 +177,45 @@ class _HomeScreenState extends State<HomeScreen> {
     PrefsService.saveDarkMode(value);
   }
 
+  void _triggerFlash(String metalKey, String side, bool up) {
+    final key = '$metalKey:$side';
+    _flashUp[key] = up;
+    _flashOn.add(key);
+    _flashTimers[key]?.cancel();
+    _flashTimers[key] = Timer(const Duration(milliseconds: 1800), () {
+      if (!mounted) return;
+      setState(() => _flashOn.remove(key));
+    });
+  }
+
   void _listenToPrices() {
     FirebaseFirestore.instance
         .collection('prices')
         .snapshots()
         .listen((snapshot) {
-      for (var doc in snapshot.docs) {
-        final data = doc.data();
-        final buy = (data['buy'] as num?)?.toDouble() ?? 0;
-        final sell = (data['sell'] as num?)?.toDouble() ?? 0;
-        setState(() {
-          // Sauvegarder l'ancien prix avant mise à jour pour la flèche
+      setState(() {
+        for (var doc in snapshot.docs) {
+          final data = doc.data();
+          final buy = (data['buy'] as num?)?.toDouble() ?? 0;
+          final sell = (data['sell'] as num?)?.toDouble() ?? 0;
           final oldBuy = _prices[doc.id]?['buy'] ?? -1;
           final oldSell = _prices[doc.id]?['sell'] ?? -1;
-          if (oldBuy > 0) {
-            _prevPrices[doc.id] = {'buy': oldBuy, 'sell': oldSell};
+
+          // Ancien prix (flèche verte/rouge) + flash : seulement si le prix a changé
+          final prev = _prevPrices[doc.id] ?? {'buy': -1.0, 'sell': -1.0};
+          if (oldBuy > 0 && oldBuy != buy) {
+            prev['buy'] = oldBuy;
+            _triggerFlash(doc.id, 'buy', buy > oldBuy);
           }
+          if (oldSell > 0 && oldSell != sell) {
+            prev['sell'] = oldSell;
+            _triggerFlash(doc.id, 'sell', sell > oldSell);
+          }
+          _prevPrices[doc.id] = prev;
           _prices[doc.id] = {'buy': buy, 'sell': sell};
           _loading = false;
-        });
-      }
+        }
+      });
     });
   }
 
@@ -180,12 +225,9 @@ class _HomeScreenState extends State<HomeScreen> {
         .orderBy('createdAt', descending: true)
         .snapshots()
         .listen((snapshot) {
-      final gold = <PriceEntry>[];
-      final silver = <PriceEntry>[];
-      final goldAll = <PriceEntry>[];
-      final silverAll = <PriceEntry>[];
-      final now = DateTime.now();
-      final limit = now.subtract(const Duration(days: 2));
+      final all = <String, List<PriceEntry>>{};
+      final recent = <String, List<PriceEntry>>{};
+      final limit = DateTime.now().subtract(const Duration(days: 2));
 
       for (var doc in snapshot.docs) {
         final d = doc.data();
@@ -200,25 +242,20 @@ class _HomeScreenState extends State<HomeScreen> {
           createdAt: createdAt,
         );
 
-        if (d['metal'] == 'gold') {
-          goldAll.add(entry);
-        } else {
-          silverAll.add(entry);
-        }
+        // gold / louis10 / louis20 ; tout le reste = argent (comme avant)
+        final raw = d['metal'] as String? ?? 'silver';
+        final key = (raw == 'gold' || raw == 'louis10' || raw == 'louis20')
+            ? raw
+            : 'silver';
 
+        all.putIfAbsent(key, () => <PriceEntry>[]).add(entry);
         if (createdAt == null || createdAt.isAfter(limit)) {
-          if (d['metal'] == 'gold') {
-            gold.add(entry);
-          } else {
-            silver.add(entry);
-          }
+          recent.putIfAbsent(key, () => <PriceEntry>[]).add(entry);
         }
       }
       setState(() {
-        _goldHistory = gold;
-        _silverHistory = silver;
-        _goldHistoryAll = goldAll;
-        _silverHistoryAll = silverAll;
+        _histAll = all;
+        _histRecent = recent;
       });
     });
   }
@@ -245,40 +282,51 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  String get _metal => _selectedTab == 0 ? 'gold' : 'silver';
+  bool get _isAr => _selectedLanguage == 'العربية';
+  String _tr(String fr, String ar) => _isAr ? ar : fr;
 
-  // Prix de base 18k selon Buy/Sell
+  // 0 = or, 1 = argent, 2 = louis
+  String get _metal => _selectedTab == 0
+      ? 'gold'
+      : _selectedTab == 1
+          ? 'silver'
+          : (_selectedLouis == 20 ? 'louis20' : 'louis10');
+
+  String get _priceUnit => _selectedTab == 2 ? 'MAD/pièce' : 'MAD/g';
+
+  // 24k = 18k × 1.3333 (uniquement pour l'or)
+  double get _priceMult =>
+      (_selectedTab == 0 && _selectedKarat == 24) ? 1.3333 : 1.0;
+
+  // Prix de base (18k pour l'or) selon Buy/Sell
   double get _basePrice18k => _isBuy
-      ? (_prices[_metal]!['buy'] ?? 0)
-      : (_prices[_metal]!['sell'] ?? 0);
+      ? (_prices[_metal]?['buy'] ?? 0)
+      : (_prices[_metal]?['sell'] ?? 0);
 
-  // ✅ Prix affiché selon karat sélectionné
-  double get _currentPrice {
-    final base = _basePrice18k;
-    return _selectedKarat == 24 ? base * 1.3333 : base;
-  }
+  // ✅ Prix affiché selon karat / louis sélectionné
+  double get _currentPrice => _basePrice18k * _priceMult;
 
   bool? get _isPriceUp {
-    final currRaw = _isBuy
-        ? (_prices[_metal]?['buy'] ?? 0)
-        : (_prices[_metal]?['sell'] ?? 0);
+    final currRaw = _basePrice18k;
     final prevLive = _isBuy
         ? (_prevPrices[_metal]?['buy'] ?? -1)
         : (_prevPrices[_metal]?['sell'] ?? -1);
+    final mult = _priceMult;
 
-    double curr = _selectedKarat == 24 ? currRaw * 1.3333 : currRaw;
+    final curr = currRaw * mult;
     double prev;
 
     if (prevLive > 0) {
-      prev = _selectedKarat == 24 ? prevLive * 1.3333 : prevLive;
+      prev = prevLive * mult;
     } else {
-      final allHistory = _selectedTab == 0 ? _goldHistoryAll : _silverHistoryAll;
+      final allHistory = _histAll[_metal] ?? const <PriceEntry>[];
       if (allHistory.isEmpty) return null;
       final h0Raw = _isBuy ? allHistory[0].buyPrice : allHistory[0].sellPrice;
-      prev = _selectedKarat == 24 ? h0Raw * 1.3333 : h0Raw;
+      prev = h0Raw * mult;
       if (curr == prev && allHistory.length >= 2) {
-        final h1Raw = _isBuy ? allHistory[1].buyPrice : allHistory[1].sellPrice;
-        prev = _selectedKarat == 24 ? h1Raw * 1.3333 : h1Raw;
+        final h1Raw =
+            _isBuy ? allHistory[1].buyPrice : allHistory[1].sellPrice;
+        prev = h1Raw * mult;
       }
     }
 
@@ -288,12 +336,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<PriceEntry> get _currentHistory =>
-      _selectedTab == 0 ? _goldHistory : _silverHistory;
+      _histRecent[_metal] ?? const <PriceEntry>[];
 
   List<PriceEntry> get _filteredHistory {
     if (_filterDate == null) return _currentHistory;
-    final allHistory =
-        _selectedTab == 0 ? _goldHistoryAll : _silverHistoryAll;
+    final allHistory = _histAll[_metal] ?? const <PriceEntry>[];
     return allHistory.where((e) {
       if (e.createdAt == null) return false;
       return e.createdAt!.year == _filterDate!.year &&
@@ -359,6 +406,8 @@ class _HomeScreenState extends State<HomeScreen> {
         case 'Bijoux en platine':                   return 'مجوهرات بلاتينية';
         case 'Bijoux en argent':                    return 'مجوهرات فضية';
         case 'Contactez-nous via nos réseaux sociaux pour ces catégories': return 'اتصل بنا عبر شبكاتنا الاجتماعية لهذه الفئات';
+        case 'Louis (اللويز)':                      return 'اللويز';
+        case 'Calculateur':                         return 'الحاسبة';
         default: return key;
       }
     }
@@ -374,7 +423,9 @@ class _HomeScreenState extends State<HomeScreen> {
           ? _buildHomeBody()
           : _selectedNav == 1
               ? _buildBuyBody()
-              : _buildSettingsBody(),
+              : _selectedNav == 2
+                  ? _buildCalculatorBody()
+                  : _buildSettingsBody(),
       bottomNavigationBar: _buildBottomNav(),
     );
   }
@@ -441,20 +492,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildMetalTabs() {
-    return Row(children: [
-      _chipTab(_translate('Or (ذهب)'), 0, _selectedTab,
-          (i) => setState(() {
-                _selectedTab = i;
-                _selectedKarat = 18;
-              }),
-          const Color(0xFFD4A017)),
-      const SizedBox(width: 10),
-      _chipTab(_translate('Silver / Argent (فضة)'), 1, _selectedTab,
-          (i) => setState(() {
-                _selectedTab = i;
-                _selectedKarat = 18;
-              }),
-          const Color(0xFFD4A017)),
+    void select(int i) => setState(() {
+          _selectedTab = i;
+          _selectedKarat = 18;
+        });
+    const gold = Color(0xFFD4A017);
+    return Wrap(spacing: 10, runSpacing: 8, children: [
+      _chipTab(_translate('Or (ذهب)'), 0, _selectedTab, select, gold),
+      _chipTab(
+          _translate('Silver / Argent (فضة)'), 1, _selectedTab, select, gold),
+      _chipTab(_translate('Louis (اللويز)'), 2, _selectedTab, select, gold),
     ]);
   }
 
@@ -482,25 +529,40 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildBuySellAndKaratRow() {
-    return Row(
-      children: [
-        _buySellChip(_translate('Buy (شراء)'), true),
-        const SizedBox(width: 10),
-        _buySellChip(_translate('Sell (بيع)'), false),
-        const Spacer(),
-        if (_selectedTab == 0) ...[
-          _karatBtn(18),
-          const SizedBox(width: 8),
-          _karatBtn(24),
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(
+        children: [
+          _buySellChip(_translate('Buy (شراء)'), true),
+          const SizedBox(width: 10),
+          _buySellChip(_translate('Sell (بيع)'), false),
+          const Spacer(),
+          if (_selectedTab == 0) ...[
+            _karatBtn(18),
+            const SizedBox(width: 8),
+            _karatBtn(24),
+          ],
         ],
+      ),
+      // ✅ Louis : 10 FRANC / 20 FRANC à la place de 18k / 24k
+      if (_selectedTab == 2) ...[
+        const SizedBox(height: 10),
+        Row(children: [
+          _pillBtn('10 FRANC', _selectedLouis == 10,
+              () => setState(() => _selectedLouis = 10)),
+          const SizedBox(width: 8),
+          _pillBtn('20 FRANC', _selectedLouis == 20,
+              () => setState(() => _selectedLouis = 20)),
+        ]),
       ],
-    );
+    ]);
   }
 
-  Widget _karatBtn(int karat) {
-    final selected = _selectedKarat == karat;
+  Widget _karatBtn(int karat) => _pillBtn('${karat}k',
+      _selectedKarat == karat, () => setState(() => _selectedKarat = karat));
+
+  Widget _pillBtn(String label, bool selected, VoidCallback onTap) {
     return GestureDetector(
-      onTap: () => setState(() => _selectedKarat = karat),
+      onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
@@ -511,7 +573,7 @@ class _HomeScreenState extends State<HomeScreen> {
           border: Border.all(color: const Color(0xFFD4A017)),
         ),
         child: Text(
-          '${karat}k',
+          label,
           style: TextStyle(
             color: selected ? Colors.white : const Color(0xFFD4A017),
             fontWeight: FontWeight.bold,
@@ -551,24 +613,52 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildPriceCard() {
     final isUp = _isPriceUp;
+    final isAr = _isAr;
 
+    // ✅ Flash vert/rouge quand le prix change
+    final flashKey = '$_metal:${_isBuy ? 'buy' : 'sell'}';
+    final flashing = _flashOn.contains(flashKey);
+    final flashColor =
+        (_flashUp[flashKey] ?? true) ? Colors.green : Colors.red;
+
+    // ✅ Phrase du prix (sans « حسب المنجرة », et dans la langue de l'app)
     String priceLabel;
     if (_selectedTab == 0) {
-      final karatLabel = _selectedKarat == 24 ? 'عيار 24' : 'عيار 18';
-      if (_isBuy) {
-        priceLabel =
-            'سعر الذهب التقريبي لليوم ($karatLabel) حسب المنجرة هو';
+      final k = _selectedKarat;
+      if (isAr) {
+        priceLabel = _isBuy
+            ? 'سعر الذهب التقريبي لليوم (عيار $k) هو'
+            : 'سعر بيع الذهب التقريبي لليوم (عيار $k) هو';
       } else {
-        priceLabel =
-            'سعر بيع الذهب التقريبي لليوم ($karatLabel) حسب المنجرة هو';
+        priceLabel = _isBuy
+            ? "Prix approximatif de l'or aujourd'hui (${k}k)"
+            : "Prix approximatif de vente de l'or aujourd'hui (${k}k)";
+      }
+    } else if (_selectedTab == 1) {
+      if (isAr) {
+        priceLabel = _isBuy
+            ? 'سعر الفضة التقريبي لليوم هو'
+            : 'سعر بيع الفضة التقريبي لليوم هو';
+      } else {
+        priceLabel = _isBuy
+            ? "Prix approximatif de l'argent aujourd'hui"
+            : "Prix approximatif de vente de l'argent aujourd'hui";
       }
     } else {
-      if (_isBuy) {
-        priceLabel = 'سعر الفضة التقريبي لليوم حسب المنجرة هو';
+      final n = _selectedLouis;
+      if (isAr) {
+        priceLabel = _isBuy
+            ? 'سعر اللويز $n فرنك التقريبي لليوم هو'
+            : 'سعر بيع اللويز $n فرنك التقريبي لليوم هو';
       } else {
-        priceLabel = 'سعر بيع الفضة التقريبي لليوم حسب المنجرة هو';
+        priceLabel = _isBuy
+            ? 'Prix approximatif du Louis $n francs aujourd\'hui'
+            : 'Prix approximatif de vente du Louis $n francs aujourd\'hui';
       }
     }
+
+    final normalPriceColor =
+        _isDarkMode ? Colors.white : const Color(0xFF1A1A1A);
 
     return Container(
       width: double.infinity,
@@ -595,21 +685,28 @@ class _HomeScreenState extends State<HomeScreen> {
               color: _isDarkMode
                   ? Colors.grey.shade300
                   : Colors.grey.shade700),
-          textDirection: TextDirection.rtl,
-          textAlign: TextAlign.right,
+          textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+          textAlign: isAr ? TextAlign.right : TextAlign.left,
         ),
         const SizedBox(height: 10),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            Text(
-              _currentPrice.toStringAsFixed(2),
-              style: TextStyle(
-                  fontSize: 42,
-                  fontWeight: FontWeight.bold,
-                  color: _isDarkMode
-                      ? Colors.white
-                      : const Color(0xFF1A1A1A)),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 350),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+              decoration: BoxDecoration(
+                color: flashColor.withValues(alpha: flashing ? 1.0 : 0.0),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: AnimatedDefaultTextStyle(
+                duration: const Duration(milliseconds: 350),
+                style: TextStyle(
+                    fontSize: 42,
+                    fontWeight: FontWeight.bold,
+                    color: flashing ? Colors.white : normalPriceColor),
+                child: Text(_currentPrice.toStringAsFixed(2)),
+              ),
             ),
             const SizedBox(width: 10),
             Padding(
@@ -617,10 +714,10 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Icon(
                 isUp == null
                     ? Icons.trending_flat
-                    : (isUp! ? Icons.trending_up : Icons.trending_down),
+                    : (isUp ? Icons.trending_up : Icons.trending_down),
                 color: isUp == null
                     ? Colors.grey
-                    : (isUp! ? Colors.green : Colors.red),
+                    : (isUp ? Colors.green : Colors.red),
                 size: 36,
               ),
             ),
@@ -628,14 +725,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         Row(
           children: [
-            Text('MAD/g',
+            Text(_priceUnit,
                 style: TextStyle(
                     fontSize: 14,
                     color: _isDarkMode
                         ? Colors.grey.shade400
                         : Colors.grey)),
             const SizedBox(width: 8),
-            if (_selectedTab == 0)
+            if (_selectedTab == 0 || _selectedTab == 2)
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -647,7 +744,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           const Color(0xFFD4A017).withValues(alpha: 0.4)),
                 ),
                 child: Text(
-                  '${_selectedKarat}k',
+                  _selectedTab == 0
+                      ? '${_selectedKarat}k'
+                      : '$_selectedLouis FRANC',
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
@@ -657,6 +756,30 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
           ],
         ),
+        const SizedBox(height: 14),
+        // ✅ Avertissement : prix indicatif seulement
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.info_outline,
+              size: 14,
+              color: _isDarkMode
+                  ? Colors.orange.shade300
+                  : Colors.orange.shade800),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              _tr("Prix indicatif uniquement : nous ne vendons pas et n'achetons pas à ce prix.",
+                  'هذا السعر تقريبي فقط، ونحن لا نبيع ولا نشتري بهذا السعر.'),
+              textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontStyle: FontStyle.italic,
+                color: _isDarkMode
+                    ? Colors.orange.shade200
+                    : Colors.orange.shade900,
+              ),
+            ),
+          ),
+        ]),
       ]),
     );
   }
@@ -929,8 +1052,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontWeight: FontWeight.w600,
                           color: Colors.green)),
                 ]),
-                const Text('MAD/g',
-                    style: TextStyle(fontSize: 10, color: Colors.grey)),
+                Text(_priceUnit,
+                    style:
+                        const TextStyle(fontSize: 10, color: Colors.grey)),
               ]),
               const SizedBox(width: 16),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -950,8 +1074,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontWeight: FontWeight.w600,
                           color: Colors.red)),
                 ]),
-                const Text('MAD/g',
-                    style: TextStyle(fontSize: 10, color: Colors.grey)),
+                Text(_priceUnit,
+                    style:
+                        const TextStyle(fontSize: 10, color: Colors.grey)),
               ]),
             ]),
           ]),
@@ -1519,6 +1644,13 @@ void _showCategoryContactSheet(String category) {
     );
   }
 
+  // Clé Firestore selon le choix du menu admin
+  String _adminKey(String label) {
+    if (label.startsWith('Louis 10')) return 'louis10';
+    if (label.startsWith('Louis 20')) return 'louis20';
+    return label.contains('gold') ? 'gold' : 'silver';
+  }
+
   void _showAdminPanel(BuildContext context) {
     String selectedMetal = 'Or (gold)';
     final buyCtrl = TextEditingController(
@@ -1526,6 +1658,7 @@ void _showCategoryContactSheet(String category) {
     final sellCtrl = TextEditingController(
         text: _prices['gold']!['sell']!.toStringAsFixed(2));
     bool saving = false;
+    bool sendNotif = true; // ✅ l'admin choisit : notifier les clients ou non
 
     showDialog(
       context: context,
@@ -1563,12 +1696,17 @@ void _showCategoryContactSheet(String category) {
                 DropdownMenuItem(
                     value: 'Argent (silver)',
                     child: Text('Argent (silver)')),
+                DropdownMenuItem(
+                    value: 'Louis 10 FRANC',
+                    child: Text('Louis 10 FRANC (اللويز)')),
+                DropdownMenuItem(
+                    value: 'Louis 20 FRANC',
+                    child: Text('Louis 20 FRANC (اللويز)')),
               ],
               onChanged: (val) {
                 setD(() {
                   selectedMetal = val!;
-                  final k =
-                      val.contains('gold') ? 'gold' : 'silver';
+                  final k = _adminKey(val);
                   buyCtrl.text =
                       _prices[k]!['buy']!.toStringAsFixed(2);
                   sellCtrl.text =
@@ -1584,7 +1722,11 @@ void _showCategoryContactSheet(String category) {
                   color:
                       _isDarkMode ? Colors.white : Colors.black87),
               decoration: InputDecoration(
-                labelText: "Prix d'achat (MAD/g) — 18k",
+                labelText: selectedMetal.startsWith('Louis')
+                    ? "Prix d'achat (MAD/pièce)"
+                    : selectedMetal.contains('gold')
+                        ? "Prix d'achat (MAD/g) — 18k"
+                        : "Prix d'achat (MAD/g)",
                 prefixIcon: const Icon(Icons.arrow_downward,
                     color: Colors.green),
                 border: OutlineInputBorder(
@@ -1599,7 +1741,11 @@ void _showCategoryContactSheet(String category) {
                   color:
                       _isDarkMode ? Colors.white : Colors.black87),
               decoration: InputDecoration(
-                labelText: 'Prix de vente (MAD/g) — 18k',
+                labelText: selectedMetal.startsWith('Louis')
+                    ? 'Prix de vente (MAD/pièce)'
+                    : selectedMetal.contains('gold')
+                        ? 'Prix de vente (MAD/g) — 18k'
+                        : 'Prix de vente (MAD/g)',
                 prefixIcon: const Icon(Icons.arrow_upward,
                     color: Colors.red),
                 border: OutlineInputBorder(
@@ -1607,6 +1753,7 @@ void _showCategoryContactSheet(String category) {
               ),
             ),
             const SizedBox(height: 10),
+            if (selectedMetal.contains('gold'))
             StatefulBuilder(builder: (ctx2, setD2) {
               buyCtrl.addListener(() => setD2(() {}));
               sellCtrl.addListener(() => setD2(() {}));
@@ -1645,6 +1792,26 @@ void _showCategoryContactSheet(String category) {
                 ),
               );
             }),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: sendNotif,
+              activeThumbColor: const Color(0xFFD4A017),
+              onChanged: (v) => setD(() => sendNotif = v),
+              title: Text(
+                'Envoyer une notification aux clients',
+                style: TextStyle(
+                    fontSize: 14,
+                    color: _isDarkMode ? Colors.white : Colors.black87),
+              ),
+              subtitle: Text(
+                sendNotif
+                    ? 'Les clients seront notifiés du nouveau prix'
+                    : 'Le prix sera mis à jour sans notification',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
           ]),
           actions: [
             TextButton(
@@ -1656,9 +1823,7 @@ void _showCategoryContactSheet(String category) {
               onPressed: saving
                   ? null
                   : () async {
-                      final k = selectedMetal.contains('gold')
-                          ? 'gold'
-                          : 'silver';
+                      final k = _adminKey(selectedMetal);
                       final buy =
                           double.tryParse(buyCtrl.text) ??
                               _prices[k]!['buy']!;
@@ -1677,11 +1842,11 @@ void _showCategoryContactSheet(String category) {
                       await db
                           .collection('prices')
                           .doc(k)
-                          .update({
+                          .set({
                         'buy': buy,
                         'sell': sell,
                         'updatedAt': date,
-                      });
+                      }, SetOptions(merge: true));
                       await db.collection('history').add({
                         'metal': k,
                         'buy': buy,
@@ -1689,21 +1854,23 @@ void _showCategoryContactSheet(String category) {
                         'date': date,
                         'createdAt': FieldValue.serverTimestamp(),
                       });
-                      final notifError =
-                          await NotificationService.sendPriceNotification(
-                        metal: k,
-                        buyPrice: buy,
-                        sellPrice: sell,
-                      );
+                      final notifError = sendNotif
+                          ? await NotificationService.sendPriceNotification(
+                              metal: k,
+                              buyPrice: buy,
+                              sellPrice: sell,
+                            )
+                          : null;
                       setD(() => saving = false);
                       if (ctx.mounted) Navigator.pop(ctx);
                       if (context.mounted) {
                         if (notifError == null) {
                           // Succès réel
                           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  '✅ Prix mis à jour et notification envoyée !'),
+                            SnackBar(
+                              content: Text(sendNotif
+                                  ? '✅ Prix mis à jour et notification envoyée !'
+                                  : '✅ Prix mis à jour (sans notification)'),
                               backgroundColor: Colors.green,
                               duration: Duration(seconds: 4),
                             ),
@@ -2015,6 +2182,199 @@ void _showCategoryContactSheet(String category) {
     );
   }
 
+  // ───────────────────────── Calculateur de titre ─────────────────────────
+  double? _parseNum(String s) => double.tryParse(s.trim().replaceAll(',', '.'));
+
+  String _fmtExact(double v) {
+    var s = v.toStringAsFixed(5);
+    if (s.contains('.')) {
+      s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    }
+    return s;
+  }
+
+  Widget _buildCalculatorBody() {
+    final w = _parseNum(_calcWeightCtrl.text);
+    final t = _parseNum(_calcTitreCtrl.text);
+    final hasInput = _calcWeightCtrl.text.trim().isNotEmpty ||
+        _calcTitreCtrl.text.trim().isNotEmpty;
+    final titreInvalid = t != null && (t <= 0 || t > 1000);
+    final valid = w != null && w > 0 && t != null && t > 0 && t <= 1000;
+
+    // 18k = poids ÷ 750 × titre   |   24k = résultat 18k ÷ 18 × 24
+    final eq18 = valid ? w / 750 * t : 0.0;
+    final eq24 = eq18 / 18 * 24;
+
+    final textColor = _isDarkMode ? Colors.white : const Color(0xFF1A1A1A);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: Column(children: [
+        _buildHeader(),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          _tr('Calculateur de titre', 'حاسبة العيار'),
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: textColor),
+                        ),
+                        if (hasInput)
+                          TextButton.icon(
+                            onPressed: () => setState(() {
+                              _calcWeightCtrl.clear();
+                              _calcTitreCtrl.clear();
+                            }),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: Text(_tr('Effacer', 'مسح')),
+                            style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFFD4A017)),
+                          ),
+                      ]),
+                  const SizedBox(height: 12),
+                  _calcField(_calcWeightCtrl, _tr('Poids (g)', 'الوزن (غ)'),
+                      'ex: 75,48', Icons.scale),
+                  const SizedBox(height: 12),
+                  _calcField(
+                      _calcTitreCtrl,
+                      _tr('Titre / Dowa9', 'العيار'),
+                      _tr('ex: 732', 'مثال: 732'),
+                      Icons.percent),
+                  const SizedBox(height: 20),
+                  if (valid) ...[
+                    _calcResultCard(
+                        _tr('Équivalent 750 (18k)', 'ما يعادل 750 (عيار 18)'),
+                        _tr('poids ÷ 750 × titre', 'الوزن ÷ 750 × العيار'),
+                        eq18),
+                    const SizedBox(height: 12),
+                    _calcResultCard(
+                        _tr('Équivalent 1000 (24k)',
+                            'ما يعادل 1000 (عيار 24)'),
+                        _tr('résultat 18k ÷ 18 × 24',
+                            'نتيجة عيار 18 ÷ 18 × 24'),
+                        eq24),
+                  ] else
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: titreInvalid
+                            ? Colors.red.withValues(alpha: 0.08)
+                            : const Color(0xFFD4A017).withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        titreInvalid
+                            ? _tr('Titre invalide (entre 1 et 1000).',
+                                'العيار غير صحيح (بين 1 و 1000).')
+                            : _tr(
+                                'Entrez le poids et le titre pour voir le résultat.',
+                                'أدخل الوزن والعيار لعرض النتيجة.'),
+                        textDirection:
+                            _isAr ? TextDirection.rtl : TextDirection.ltr,
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: titreInvalid
+                                ? Colors.red.shade400
+                                : const Color(0xFF8B6914)),
+                      ),
+                    ),
+                ]),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _calcField(TextEditingController c, String label, String hint,
+      IconData icon) {
+    return TextField(
+      controller: c,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+      onChanged: (_) => setState(() {}),
+      style: TextStyle(
+          fontSize: 18,
+          color: _isDarkMode ? Colors.white : Colors.black87),
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        prefixIcon: Icon(icon, color: const Color(0xFFD4A017)),
+        filled: true,
+        fillColor: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Color(0xFFD4A017), width: 2),
+        ),
+      ),
+    );
+  }
+
+  Widget _calcResultCard(String label, String formula, double value) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: const Color(0xFFD4A017).withValues(alpha: 0.5)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          )
+        ],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label,
+            style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: _isDarkMode
+                    ? Colors.grey.shade300
+                    : Colors.grey.shade700)),
+        const SizedBox(height: 6),
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(value.toStringAsFixed(2),
+              style: const TextStyle(
+                  fontSize: 38,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFD4A017))),
+          const SizedBox(width: 8),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text('g',
+                style: TextStyle(fontSize: 16, color: Colors.grey)),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text('= ${_fmtExact(value)} g',
+            style: TextStyle(
+                fontSize: 12,
+                color: _isDarkMode ? Colors.grey.shade400 : Colors.grey)),
+        const SizedBox(height: 2),
+        Text(formula,
+            style: TextStyle(
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+                color: _isDarkMode ? Colors.grey.shade500 : Colors.grey)),
+      ]),
+    );
+  }
+
   Widget _buildBottomNav() {
     return BottomNavigationBar(
       currentIndex: _selectedNav,
@@ -2032,6 +2392,9 @@ void _showCategoryContactSheet(String category) {
         BottomNavigationBarItem(
             icon: const Icon(Icons.store),
             label: _translate("Acheter de l'or")),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.calculate),
+            label: _translate('Calculateur')),
         BottomNavigationBarItem(
             icon: const Icon(Icons.settings),
             label: _translate('Paramètres')),

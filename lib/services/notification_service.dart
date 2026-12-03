@@ -80,7 +80,14 @@ class NotificationService {
     required double buyPrice,
     required double sellPrice,
   }) async {
-    final metalName = metal == 'gold' ? 'Or 🥇' : 'Argent 🥈';
+    final metalName = metal == 'gold'
+        ? 'Or 🥇'
+        : metal == 'silver'
+            ? 'Argent 🥈'
+            : metal == 'louis10'
+                ? 'Louis 10 FRANC 🪙'
+                : 'Louis 20 FRANC 🪙';
+    final unit = metal.startsWith('louis') ? 'MAD/pièce' : 'MAD/g';
 
     try {
       final accessToken = await _getAccessToken();
@@ -90,8 +97,8 @@ class NotificationService {
           'topic': _topic,
           'notification': {
             'title': '💰 Nouveau prix $metalName — ADDHAIBY',
-            'body':  'Achat: ${buyPrice.toStringAsFixed(2)} MAD/g  •  '
-                     'Vente: ${sellPrice.toStringAsFixed(2)} MAD/g',
+            'body':  'Achat: ${buyPrice.toStringAsFixed(2)} $unit  •  '
+                     'Vente: ${sellPrice.toStringAsFixed(2)} $unit',
           },
           'data': {
             'metal': metal,
