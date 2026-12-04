@@ -30,6 +30,10 @@ workflows:
             --certificate-key @env:CERTIFICATE_KEY
           keychain add-certificates
           xcode-project use-profiles
+      - name: Inject service_account.json
+        script: |
+         mkdir -p assets
+         echo "$SERVICE_ACCOUNT_JSON_B64" | base64 --decode > assets/service_account.json
       - name: Build iOS
         script: |
           flutter build ipa --release \
