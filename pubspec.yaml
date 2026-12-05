@@ -2,7 +2,7 @@ name: addhaiby
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.2.0+23
+version: 1.2.0+24
 
 environment:
   sdk: ^3.12.0
@@ -25,7 +25,7 @@ dependencies:
   flutter_launcher_icons: ^0.14.1
   flutter_native_splash: ^2.4.1
   font_awesome_flutter: ^11.0.0
-  
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -35,7 +35,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/service_account.json
-
+    - assets/louis10.png
+    - assets/louis20.png
 flutter_launcher_icons:
   android: true
   ios: true
@@ -50,5 +51,3 @@ flutter_native_splash:
   image: "assets/splash.png"
   android: true
   ios: true
-
-  

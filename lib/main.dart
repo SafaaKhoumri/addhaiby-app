@@ -498,10 +498,10 @@ class _HomeScreenState extends State<HomeScreen> {
         });
     const gold = Color(0xFFD4A017);
     return Wrap(spacing: 10, runSpacing: 8, children: [
-      _chipTab(_translate('Or (ذهب)'), 0, _selectedTab, select, gold),
+      _chipTab(_tr('Or', 'ذهب'), 0, _selectedTab, select, gold),
       _chipTab(
-          _translate('Silver / Argent (فضة)'), 1, _selectedTab, select, gold),
-      _chipTab(_translate('Louis (اللويز)'), 2, _selectedTab, select, gold),
+          _tr('Argent', 'فضة'), 1, _selectedTab, select, gold),
+      _chipTab(_tr('Louis', 'اللويز'), 2, _selectedTab, select, gold),
     ]);
   }
 
@@ -529,42 +529,56 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildBuySellAndKaratRow() {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(
-        children: [
-          _buySellChip(_translate('Buy (شراء)'), true),
-          const SizedBox(width: 10),
-          _buySellChip(_translate('Sell (بيع)'), false),
-          const Spacer(),
-          if (_selectedTab == 0) ...[
-            _karatBtn(18),
-            const SizedBox(width: 8),
-            _karatBtn(24),
-          ],
-        ],
-      ),
-      // ✅ Louis : 10 FRANC / 20 FRANC à la place de 18k / 24k
-      if (_selectedTab == 2) ...[
-        const SizedBox(height: 10),
-        Row(children: [
-          _pillBtn('10 FRANC', _selectedLouis == 10,
-              () => setState(() => _selectedLouis = 10)),
-          const SizedBox(width: 8),
-          _pillBtn('20 FRANC', _selectedLouis == 20,
-              () => setState(() => _selectedLouis = 20)),
-        ]),
-      ],
+    final left = Row(mainAxisSize: MainAxisSize.min, children: [
+      _buySellChip(_tr('Achat', 'شراء'), true),
+      const SizedBox(width: 10),
+      _buySellChip(_tr('Vente', 'بيع'), false),
     ]);
+
+    // À droite : 18k / 24k (or) ou 10 FRANC / 20 FRANC (louis)
+    Widget? right;
+    if (_selectedTab == 0) {
+      right = Row(mainAxisSize: MainAxisSize.min, children: [
+        _karatBtn(18),
+        const SizedBox(width: 8),
+        _karatBtn(24),
+      ]);
+    } else if (_selectedTab == 2) {
+      right = Row(mainAxisSize: MainAxisSize.min, children: [
+        _pillBtn('10 FRANC', _selectedLouis == 10,
+            () => setState(() => _selectedLouis = 10),
+            compact: true),
+        const SizedBox(width: 6),
+        _pillBtn('20 FRANC', _selectedLouis == 20,
+            () => setState(() => _selectedLouis = 20),
+            compact: true),
+      ]);
+    }
+
+    if (right == null) return Row(children: [left]);
+
+    // Même ligne si la place suffit ; sinon le groupe de droite passe dessous
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 10,
+        children: [left, right],
+      ),
+    );
   }
 
   Widget _karatBtn(int karat) => _pillBtn('${karat}k',
       _selectedKarat == karat, () => setState(() => _selectedKarat = karat));
 
-  Widget _pillBtn(String label, bool selected, VoidCallback onTap) {
+  Widget _pillBtn(String label, bool selected, VoidCallback onTap,
+      {bool compact = false}) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 14, vertical: 8),
         decoration: BoxDecoration(
           color: selected
               ? const Color(0xFFD4A017)
@@ -577,7 +591,7 @@ class _HomeScreenState extends State<HomeScreen> {
           style: TextStyle(
             color: selected ? Colors.white : const Color(0xFFD4A017),
             fontWeight: FontWeight.bold,
-            fontSize: 13,
+            fontSize: compact ? 12 : 13,
           ),
         ),
       ),
@@ -614,6 +628,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildPriceCard() {
     final isUp = _isPriceUp;
     final isAr = _isAr;
+    final isLouis = _selectedTab == 2;
 
     // ✅ Flash vert/rouge quand le prix change
     final flashKey = '$_metal:${_isBuy ? 'buy' : 'sell'}';
@@ -621,7 +636,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final flashColor =
         (_flashUp[flashKey] ?? true) ? Colors.green : Colors.red;
 
-    // ✅ Phrase du prix (sans « حسب المنجرة », et dans la langue de l'app)
+    // ✅ Phrase du prix (dans la langue de l'app)
     String priceLabel;
     if (_selectedTab == 0) {
       final k = _selectedKarat;
@@ -660,36 +675,24 @@ class _HomeScreenState extends State<HomeScreen> {
     final normalPriceColor =
         _isDarkMode ? Colors.white : const Color(0xFF1A1A1A);
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: _isDarkMode
-                ? Colors.black.withValues(alpha: 0.3)
-                : Colors.black.withValues(alpha: 0.06),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
+    // Partie gauche : phrase + prix + unité
+    final info = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(
+        priceLabel,
+        style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color:
+                _isDarkMode ? Colors.grey.shade300 : Colors.grey.shade700),
+        textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+        textAlign: isAr ? TextAlign.right : TextAlign.left,
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(
-          priceLabel,
-          style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-              color: _isDarkMode
-                  ? Colors.grey.shade300
-                  : Colors.grey.shade700),
-          textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-          textAlign: isAr ? TextAlign.right : TextAlign.left,
-        ),
-        const SizedBox(height: 10),
-        Row(
+      const SizedBox(height: 10),
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             AnimatedContainer(
@@ -723,41 +726,74 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        Row(
-          children: [
-            Text(_priceUnit,
-                style: TextStyle(
-                    fontSize: 14,
-                    color: _isDarkMode
-                        ? Colors.grey.shade400
-                        : Colors.grey)),
-            const SizedBox(width: 8),
-            if (_selectedTab == 0 || _selectedTab == 2)
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD4A017).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                      color:
-                          const Color(0xFFD4A017).withValues(alpha: 0.4)),
-                ),
-                child: Text(
-                  _selectedTab == 0
-                      ? '${_selectedKarat}k'
-                      : '$_selectedLouis FRANC',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFD4A017),
-                  ),
+      ),
+      Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        children: [
+          Text(_priceUnit,
+              style: TextStyle(
+                  fontSize: 14,
+                  color:
+                      _isDarkMode ? Colors.grey.shade400 : Colors.grey)),
+          if (_selectedTab == 0 || isLouis)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFD4A017).withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                    color: const Color(0xFFD4A017).withValues(alpha: 0.4)),
+              ),
+              child: Text(
+                _selectedTab == 0
+                    ? '${_selectedKarat}k'
+                    : '$_selectedLouis FRANC',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFD4A017),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
+      ),
+    ]);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: _isDarkMode
+                ? Colors.black.withValues(alpha: 0.3)
+                : Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          )
+        ],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        // ✅ Louis : photo de la pièce à droite du prix
+        if (isLouis)
+          Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            Expanded(child: info),
+            const SizedBox(width: 12),
+            Image.asset(
+              'assets/louis${_selectedLouis}.png',
+              width: 88,
+              height: 88,
+              fit: BoxFit.contain,
+              errorBuilder: (c, e, s) => const SizedBox.shrink(),
+            ),
+          ])
+        else
+          info,
         const SizedBox(height: 14),
-        // ✅ Avertissement : prix indicatif seulement
+        // ✅ Avertissement
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(Icons.info_outline,
               size: 14,
@@ -767,8 +803,8 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              _tr("Prix indicatif uniquement : nous ne vendons pas et n'achetons pas à ce prix.",
-                  'هذا السعر تقريبي فقط، ونحن لا نبيع ولا نشتري بهذا السعر.'),
+              _tr("Nous n'achetons ni ne vendons d'or brut.",
+                  'نحن لا نبيع ولا نشتري أي ذهب خام'),
               textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
               style: TextStyle(
                 fontSize: 11.5,
@@ -1698,10 +1734,10 @@ void _showCategoryContactSheet(String category) {
                     child: Text('Argent (silver)')),
                 DropdownMenuItem(
                     value: 'Louis 10 FRANC',
-                    child: Text('Louis 10 FRANC (اللويز)')),
+                    child: Text('Louis 10 FRANC')),
                 DropdownMenuItem(
                     value: 'Louis 20 FRANC',
-                    child: Text('Louis 20 FRANC (اللويز)')),
+                    child: Text('Louis 20 FRANC')),
               ],
               onChanged: (val) {
                 setD(() {
@@ -2185,12 +2221,11 @@ void _showCategoryContactSheet(String category) {
   // ───────────────────────── Calculateur de titre ─────────────────────────
   double? _parseNum(String s) => double.tryParse(s.trim().replaceAll(',', '.'));
 
-  String _fmtExact(double v) {
-    var s = v.toStringAsFixed(5);
-    if (s.contains('.')) {
-      s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
-    }
-    return s;
+  // 2 chiffres après la virgule, SANS arrondir (73.66848 -> 73.66)
+  String _fmtTrunc2(double v) {
+    final str = v.toStringAsFixed(8);
+    final dot = str.indexOf('.');
+    return str.substring(0, dot + 3);
   }
 
   Widget _buildCalculatorBody() {
@@ -2201,9 +2236,9 @@ void _showCategoryContactSheet(String category) {
     final titreInvalid = t != null && (t <= 0 || t > 1000);
     final valid = w != null && w > 0 && t != null && t > 0 && t <= 1000;
 
-    // 18k = poids ÷ 750 × titre   |   24k = résultat 18k ÷ 18 × 24
+    // 18k = poids ÷ 750 × titre   |   24k = résultat 18k ÷ 24 × 18
     final eq18 = valid ? w / 750 * t : 0.0;
-    final eq24 = eq18 / 18 * 24;
+    final eq24 = eq18 / 24 * 18;
 
     final textColor = _isDarkMode ? Colors.white : const Color(0xFF1A1A1A);
 
@@ -2260,8 +2295,8 @@ void _showCategoryContactSheet(String category) {
                     _calcResultCard(
                         _tr('Équivalent 1000 (24k)',
                             'ما يعادل 1000 (عيار 24)'),
-                        _tr('résultat 18k ÷ 18 × 24',
-                            'نتيجة عيار 18 ÷ 18 × 24'),
+                        _tr('résultat 18k ÷ 24 × 18',
+                            'نتيجة عيار 18 ÷ 24 × 18'),
                         eq24),
                   ] else
                     Container(
@@ -2348,7 +2383,7 @@ void _showCategoryContactSheet(String category) {
                     : Colors.grey.shade700)),
         const SizedBox(height: 6),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(value.toStringAsFixed(2),
+          Text(_fmtTrunc2(value),
               style: const TextStyle(
                   fontSize: 38,
                   fontWeight: FontWeight.bold,
@@ -2360,11 +2395,6 @@ void _showCategoryContactSheet(String category) {
                 style: TextStyle(fontSize: 16, color: Colors.grey)),
           ),
         ]),
-        const SizedBox(height: 4),
-        Text('= ${_fmtExact(value)} g',
-            style: TextStyle(
-                fontSize: 12,
-                color: _isDarkMode ? Colors.grey.shade400 : Colors.grey)),
         const SizedBox(height: 2),
         Text(formula,
             style: TextStyle(
