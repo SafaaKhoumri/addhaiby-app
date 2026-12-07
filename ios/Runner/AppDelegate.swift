@@ -3,23 +3,24 @@ import UIKit
 import FirebaseMessaging
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Enregistrement des plugins Flutter (système classique, sans Scene)
-    GeneratedPluginRegistrant.register(with: self)
-
-    // ✅ S'enregistrer auprès d'APNs
+    // S'enregistrer auprès d'APNs
     application.registerForRemoteNotifications()
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  // ✅ LE PONT : donner le token APNs à Firebase Messaging.
-  // Sans Scene, ce callback arrive bien ici → le token n'est plus perdu.
+  // Enregistrement des plugins Flutter (système UIScene, obligatoire iOS 27)
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+  }
+
+  // Le pont : donner le token APNs à Firebase Messaging
   override func application(
     _ application: UIApplication,
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
